@@ -38,48 +38,7 @@ The `dist/` directory is already ignored by git. The release zips and
 `SHA256SUMS` are also produced there for an internal artifact store or GitHub
 release.
 
-## Option A: network mirror (recommended for Crossplane)
-
-Serve the mirror over HTTPS, for example with an internal static web server,
-S3 bucket, or nginx. The mirror root must contain:
-
-```text
-registry.opentofu.org/odse/contextforge/...
-```
-
-Add a `.tofurc` to the `ProviderConfig` credentials:
-
-```hcl
-provider_installation {
-  network_mirror {
-    url     = "https://providers.example.internal/"
-    include = ["registry.opentofu.org/odse/contextforge"]
-  }
-
-  direct {
-    exclude = ["registry.opentofu.org/odse/contextforge"]
-  }
-}
-```
-
-Store it in a Secret and reference it from the `ProviderConfig`:
-
-```yaml
-apiVersion: opentofu.upbound.io/v1beta1
-kind: ProviderConfig
-metadata:
-  name: default
-spec:
-  credentials:
-    - filename: .tofurc
-      source: Secret
-      secretRef:
-        namespace: crossplane-system
-        name: contextforge-tofurc
-        key: .tofurc
-```
-
-## Option B: filesystem mirror in the controller pod
+## Option A: filesystem mirror in the controller pod
 
 Mount the unpacked mirror into the `provider-opentofu` controller at an absolute
 path such as `/plugins` using a Crossplane `DeploymentRuntimeConfig`. Then use:
@@ -97,8 +56,49 @@ provider_installation {
 }
 ```
 
-The same `.tofurc` Secret/`ProviderConfig` mechanism applies. The volume must be
-mounted at the same path in the pod that runs `tofu`.
+Store that file as a `.tofurc` credential in the `ProviderConfig`:
+
+```yaml
+apiVersion: opentofu.upbound.io/v1beta1
+kind: ProviderConfig
+metadata:
+  name: default
+spec:
+  credentials:
+    - filename: .tofurc
+      source: Secret
+      secretRef:
+        namespace: crossplane-system
+        name: contextforge-tofurc
+        key: .tofurc
+```
+
+The volume must be mounted at the same absolute path in the pod that runs `tofu`.
+The tarball `dist/contextforge-provider-mirror-0.2.0.tar.gz` contains this
+unpacked filesystem-mirror layout.
+
+## Option B: network mirror
+
+A network mirror is also possible, but it is a different layout from the
+filesystem mirror: OpenTofu expects the provider network-mirror protocol
+(`index.json` plus per-version JSON files and provider zips). A suitable internal
+artifact store or static HTTPS service can host it:
+
+```hcl
+provider_installation {
+  network_mirror {
+    url     = "https://providers.example.internal/"
+    include = ["registry.opentofu.org/odse/contextforge"]
+  }
+
+  direct {
+    exclude = ["registry.opentofu.org/odse/contextforge"]
+  }
+}
+```
+
+Do not point `network_mirror` at the unpacked filesystem directory; it will not
+be understood as a network mirror.
 
 ## Option C: publish to the OpenTofu Registry
 

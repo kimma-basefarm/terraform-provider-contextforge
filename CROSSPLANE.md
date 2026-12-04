@@ -79,10 +79,19 @@ unpacked filesystem-mirror layout.
 
 ## Option B: network mirror
 
-A network mirror is also possible, but it is a different layout from the
-filesystem mirror: OpenTofu expects the provider network-mirror protocol
-(`index.json` plus per-version JSON files and provider zips). A suitable internal
-artifact store or static HTTPS service can host it:
+A network mirror is also possible, and this repository's build produces that
+layout for you:
+
+```text
+dist/network-mirror/registry.opentofu.org/odse/contextforge/index.json
+dist/network-mirror/registry.opentofu.org/odse/contextforge/0.2.0.json
+dist/network-mirror/registry.opentofu.org/odse/contextforge/terraform-provider-contextforge_0.2.0_*.zip
+```
+
+Upload the contents of `dist/network-mirror/` to an HTTPS nginx/static server,
+preserving the `registry.opentofu.org/...` paths. The tarball
+`dist/contextforge-provider-network-mirror-0.2.0.tar.gz` contains the same tree.
+Then configure:
 
 ```hcl
 provider_installation {

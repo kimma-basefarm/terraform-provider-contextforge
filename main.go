@@ -9,7 +9,7 @@ import (
 	"log"
 
 	"github.com/hashicorp/terraform-plugin-framework/providerserver"
-	"github.com/nkbud/terraform-provider-contextforge/internal/provider"
+	"github.com/kimma-basefarm/terraform-provider-contextforge/internal/provider"
 )
 
 var (
@@ -28,7 +28,7 @@ func main() {
 	flag.Parse()
 
 	opts := providerserver.ServeOpts{
-		Address: "registry.terraform.io/nkbud/contextforge",
+		Address: "registry.opentofu.org/odse/contextforge",
 		Debug:   debug,
 	}
 

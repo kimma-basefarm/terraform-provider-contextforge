@@ -12,7 +12,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/datasource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
-	"github.com/nkbud/terraform-provider-contextforge/internal/client"
+	"github.com/kimma-basefarm/terraform-provider-contextforge/internal/client"
 )
 
 var _ datasource.DataSource = &PromptDataSource{}

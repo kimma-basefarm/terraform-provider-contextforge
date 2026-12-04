@@ -16,8 +16,8 @@ This document summarizes the setup of terraform-provider-contextforge based on t
 
 ### 2. Name and Module Updates
 Updated all references from "scaffolding" to "contextforge":
-- Module name: `github.com/nkbud/terraform-provider-contextforge`
-- Provider address: `registry.terraform.io/nkbud/contextforge`
+- Module name: `github.com/kimma-basefarm/terraform-provider-contextforge`
+- Provider address: `registry.opentofu.org/odse/contextforge`
 - Provider type name: `contextforge`
 - Provider struct: `ContextForgeProvider`
 - Resource/data source prefix: `contextforge_example`
@@ -64,7 +64,7 @@ The provider is now a fully functional skeleton ready for implementation:
 terraform {
   required_providers {
     contextforge = {
-      source  = "nkbud/contextforge"
+      source  = "registry.opentofu.org/odse/contextforge"
       version = ">= 0.0.1"
     }
   }

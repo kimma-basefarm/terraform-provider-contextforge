@@ -15,7 +15,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
 	"github.com/hashicorp/terraform-plugin-testing/statecheck"
 	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
-	"github.com/nkbud/terraform-provider-contextforge/internal/client"
+	"github.com/kimma-basefarm/terraform-provider-contextforge/internal/client"
 )
 
 func TestAccRootResource(t *testing.T) {

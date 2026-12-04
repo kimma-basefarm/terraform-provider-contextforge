@@ -6,28 +6,117 @@ package client
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
+	"time"
 )
+
+const defaultUserAgent = "terraform-provider-contextforge"
 
 // Client is the HTTP client for the ContextForge MCP Gateway API.
 type Client struct {
 	BaseURL     string
 	BearerToken string
 	HTTPClient  *http.Client
+
+	Email     string
+	Password  string
+	UserAgent string
+
+	tokenMu sync.Mutex
+	loginMu sync.Mutex
 }
 
-// NewClient creates a new ContextForge API client.
-func NewClient(baseURL, bearerToken string) *Client {
-	return &Client{
-		BaseURL:     strings.TrimRight(baseURL, "/"),
-		BearerToken: bearerToken,
-		HTTPClient:  &http.Client{},
+// Config configures a ContextForge API client.
+type Config struct {
+	BaseURL            string
+	BearerToken        string
+	Email              string
+	Password           string
+	CACert             string
+	InsecureSkipVerify bool
+	Timeout            time.Duration
+	UserAgent          string
+}
+
+// APIError describes a non-success response from the ContextForge API.
+type APIError struct {
+	StatusCode int
+	Detail     string
+	Body       string
+}
+
+func (e *APIError) Error() string {
+	if e.Detail != "" {
+		return fmt.Sprintf("ContextForge API returned HTTP %d: %s", e.StatusCode, e.Detail)
 	}
+	if e.Body != "" {
+		return fmt.Sprintf("ContextForge API returned HTTP %d: %s", e.StatusCode, e.Body)
+	}
+	return fmt.Sprintf("ContextForge API returned HTTP %d", e.StatusCode)
+}
+
+// NewClient creates a new ContextForge API client with a bearer token.
+func NewClient(baseURL, bearerToken string) *Client {
+	client, err := NewClientWithConfig(Config{
+		BaseURL:     baseURL,
+		BearerToken: bearerToken,
+	})
+	if err != nil {
+		// The legacy constructor cannot return an error. A bad CA is impossible
+		// here because no CA was supplied.
+		panic(err)
+	}
+	return client
+}
+
+// NewClientWithConfig creates a ContextForge API client with TLS and login support.
+func NewClientWithConfig(cfg Config) (*Client, error) {
+	timeout := cfg.Timeout
+	if timeout == 0 {
+		timeout = 30 * time.Second
+	}
+
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	if cfg.CACert != "" || cfg.InsecureSkipVerify {
+		tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12}
+		if cfg.InsecureSkipVerify {
+			tlsConfig.InsecureSkipVerify = true //nolint:gosec // explicitly opt-in
+		}
+		if cfg.CACert != "" {
+			pool, err := x509.SystemCertPool()
+			if err != nil || pool == nil {
+				pool = x509.NewCertPool()
+			}
+			if ok := pool.AppendCertsFromPEM([]byte(cfg.CACert)); !ok {
+				return nil, errors.New("failed to parse ca_cert: no PEM certificates found")
+			}
+			tlsConfig.RootCAs = pool
+		}
+		transport.TLSClientConfig = tlsConfig
+	}
+
+	userAgent := cfg.UserAgent
+	if userAgent == "" {
+		userAgent = defaultUserAgent
+	}
+
+	return &Client{
+		BaseURL:     strings.TrimRight(cfg.BaseURL, "/"),
+		BearerToken: cfg.BearerToken,
+		Email:       cfg.Email,
+		Password:    cfg.Password,
+		UserAgent:   userAgent,
+		HTTPClient:  &http.Client{Timeout: timeout, Transport: transport},
+	}, nil
 }
 
 // doRequest executes an HTTP request with authentication and returns the response body.
@@ -55,13 +144,76 @@ func (c *Client) doRequestWithQuery(ctx context.Context, method, reqPath string,
 		reqURL = parsedURL.String()
 	}
 
-	var reqBody io.Reader
+	var bodyBytes []byte
 	if body != nil {
-		jsonBody, err := json.Marshal(body)
+		bodyBytes, err = json.Marshal(body)
 		if err != nil {
 			return nil, 0, fmt.Errorf("marshaling request body: %w", err)
 		}
-		reqBody = bytes.NewBuffer(jsonBody)
+	}
+
+	if err := c.ensureToken(ctx); err != nil {
+		return nil, 0, err
+	}
+
+	respBody, statusCode, err := c.execute(ctx, method, reqURL, bodyBytes)
+	if err != nil {
+		return nil, statusCode, err
+	}
+
+	// If the token expired, log in again and retry once when credentials are configured.
+	if statusCode == http.StatusUnauthorized && c.Email != "" && c.Password != "" {
+		c.clearToken()
+		if loginErr := c.ensureToken(ctx); loginErr != nil {
+			return respBody, statusCode, loginErr
+		}
+		respBody, statusCode, err = c.execute(ctx, method, reqURL, bodyBytes)
+		if err != nil {
+			return nil, statusCode, err
+		}
+	}
+
+	// Retry transient failures and rate limits for idempotent operations.
+	for attempt := 0; attempt < 3 && retryableStatus(method, statusCode); attempt++ {
+		if err := sleepContext(ctx, time.Duration(250*(1<<attempt))*time.Millisecond); err != nil {
+			return nil, statusCode, err
+		}
+		respBody, statusCode, err = c.execute(ctx, method, reqURL, bodyBytes)
+		if err != nil {
+			return nil, statusCode, err
+		}
+	}
+
+	return respBody, statusCode, nil
+}
+
+func retryableStatus(method string, statusCode int) bool {
+	if method == http.MethodPost {
+		return false
+	}
+	switch statusCode {
+	case http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout, http.StatusInternalServerError:
+		return true
+	default:
+		return false
+	}
+}
+
+func sleepContext(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func (c *Client) execute(ctx context.Context, method, reqURL string, bodyBytes []byte) ([]byte, int, error) {
+	var reqBody io.Reader
+	if bodyBytes != nil {
+		reqBody = bytes.NewReader(bodyBytes)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, method, reqURL, reqBody)
@@ -69,11 +221,18 @@ func (c *Client) doRequestWithQuery(ctx context.Context, method, reqPath string,
 		return nil, 0, fmt.Errorf("creating request: %w", err)
 	}
 
-	if c.BearerToken != "" {
-		req.Header.Set("Authorization", "Bearer "+c.BearerToken)
+	c.tokenMu.Lock()
+	token := c.BearerToken
+	c.tokenMu.Unlock()
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	if body != nil {
+	if bodyBytes != nil {
 		req.Header.Set("Content-Type", "application/json")
+	}
+	req.Header.Set("Accept", "application/json")
+	if c.UserAgent != "" {
+		req.Header.Set("User-Agent", c.UserAgent)
 	}
 
 	resp, err := c.HTTPClient.Do(req)
@@ -88,6 +247,107 @@ func (c *Client) doRequestWithQuery(ctx context.Context, method, reqPath string,
 	}
 
 	return respBody, resp.StatusCode, nil
+}
+
+func (c *Client) clearToken() {
+	c.tokenMu.Lock()
+	c.BearerToken = ""
+	c.tokenMu.Unlock()
+}
+
+func (c *Client) ensureToken(ctx context.Context) error {
+	c.tokenMu.Lock()
+	token := c.BearerToken
+	c.tokenMu.Unlock()
+	if token != "" {
+		return nil
+	}
+	if c.Email == "" || c.Password == "" {
+		return nil
+	}
+
+	c.loginMu.Lock()
+	defer c.loginMu.Unlock()
+
+	// Another caller may have logged in while we waited for the lock.
+	c.tokenMu.Lock()
+	token = c.BearerToken
+	c.tokenMu.Unlock()
+	if token != "" {
+		return nil
+	}
+
+	return c.login(ctx)
+}
+
+func (c *Client) login(ctx context.Context) error {
+	reqURL, err := url.JoinPath(c.BaseURL, "auth/login")
+	if err != nil {
+		return fmt.Errorf("building login URL: %w", err)
+	}
+
+	payload, err := json.Marshal(map[string]string{
+		"email":    c.Email,
+		"password": c.Password,
+	})
+	if err != nil {
+		return fmt.Errorf("marshaling login request: %w", err)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, reqURL, bytes.NewReader(payload))
+	if err != nil {
+		return fmt.Errorf("creating login request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	if c.UserAgent != "" {
+		req.Header.Set("User-Agent", c.UserAgent)
+	}
+
+	resp, err := c.HTTPClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("executing login request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return fmt.Errorf("reading login response: %w", err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return newAPIError(resp.StatusCode, respBody)
+	}
+
+	var result struct {
+		AccessToken string `json:"access_token"`
+	}
+	if err := json.Unmarshal(respBody, &result); err != nil {
+		return fmt.Errorf("decoding login response: %w", err)
+	}
+	if result.AccessToken == "" {
+		return errors.New("login response did not contain an access_token")
+	}
+
+	c.tokenMu.Lock()
+	c.BearerToken = result.AccessToken
+	c.tokenMu.Unlock()
+	return nil
+}
+
+func newAPIError(statusCode int, body []byte) error {
+	apiErr := &APIError{StatusCode: statusCode, Body: strings.TrimSpace(string(body))}
+	var payload struct {
+		Detail json.RawMessage `json:"detail"`
+	}
+	if err := json.Unmarshal(body, &payload); err == nil && len(payload.Detail) > 0 {
+		var detail string
+		if err := json.Unmarshal(payload.Detail, &detail); err == nil {
+			apiErr.Detail = detail
+		} else {
+			apiErr.Detail = string(payload.Detail)
+		}
+	}
+	return apiErr
 }
 
 // HealthResponse represents the response from GET /health.

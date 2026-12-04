@@ -12,12 +12,31 @@ The ContextForge provider manages resources on a ContextForge MCP Gateway instan
 ## Example Usage
 
 ```terraform
-# Copyright (c) HashiCorp, Inc.
+# Copyright IBM Corp. 2021, 2025
+# SPDX-License-Identifier: MPL-2.0
+
+terraform {
+  required_providers {
+    contextforge = {
+      source  = "registry.opentofu.org/odse/contextforge"
+      version = "~> 0.1"
+    }
+  }
+}
 
 provider "contextforge" {
-  # Configuration for ContextForge MCP Gateway
-  endpoint     = "https://your-mcp-gateway.example.com"
-  bearer_token = var.mcpgateway_bearer_token
+  endpoint = "https://mcp-gw.example.com"
+
+  # A bearer token is the usual option. It can also be supplied through
+  # CONTEXTFORGE_TOKEN.
+  token = var.contextforge_token
+
+  # Alternatively, log in with the break-glass local administrator:
+  # email    = var.contextforge_email
+  # password = var.contextforge_password
+
+  # For an in-cluster service certificate issued by an internal CA:
+  # ca_cert = file("${path.module}/ca.crt")
 }
 ```
 
@@ -26,5 +45,11 @@ provider "contextforge" {
 
 ### Optional
 
-- `bearer_token` (String, Sensitive) JWT bearer token for authenticating with the MCP Gateway API. Can also be set with the `MCPGATEWAY_BEARER_TOKEN` environment variable.
-- `endpoint` (String) ContextForge MCP Gateway endpoint URL. Can also be set with the `CONTEXTFORGE_ENDPOINT` environment variable. Defaults to `http://localhost:4444`.
+- `bearer_token` (String, Sensitive, Deprecated) Deprecated alias for `token`.
+- `ca_cert` (String) Optional PEM CA bundle used to verify the ContextForge endpoint. Can also be set with the `CONTEXTFORGE_CA_CERT` environment variable.
+- `email` (String) Email address for the break-glass local administrator. When `token` is not set, the provider logs in with `POST /auth/login`. Can also be set with the `CONTEXTFORGE_EMAIL` environment variable.
+- `endpoint` (String) ContextForge MCP Gateway endpoint URL. The URL may include a path (for example `https://gateway.example.com/v1`). Can also be set with the `CONTEXTFORGE_ENDPOINT` environment variable. Defaults to `http://localhost:4444`.
+- `insecure_skip_verify` (Boolean) Skip TLS verification of the ContextForge endpoint. Prefer `ca_cert`; this is unsafe and should only be used for local testing.
+- `password` (String, Sensitive) Password for the break-glass local administrator. Can also be set with the `CONTEXTFORGE_PASSWORD` environment variable.
+- `timeout` (String) HTTP request timeout (Go duration syntax), for example `30s` or `2m`. Defaults to `30s`.
+- `token` (String, Sensitive) JWT bearer token for authenticating with the MCP Gateway API. Can also be set with the `CONTEXTFORGE_TOKEN` environment variable.

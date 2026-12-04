@@ -143,6 +143,10 @@ Keep the global settings that are still required:
 - `AUTH_ENCRYPTION_SECRET` unchanged (otherwise stored client secrets cannot be decrypted)
 - `SSO_AUTO_DISABLE_UNCONFIGURED_PROVIDERS` unset or `false`
 
+## Crossplane / provider-opentofu
+
+See [`CROSSPLANE.md`](CROSSPLANE.md) for the mirror layout and `ProviderConfig`/`.tofurc` setup.
+
 ## Development
 
 ```sh
